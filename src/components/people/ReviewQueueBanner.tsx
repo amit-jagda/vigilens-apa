@@ -18,17 +18,24 @@ import {
   Trash2,
   ZoomIn,
   Eye,
+  Check,
+  Search,
+  Users,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import {
   getReviewQueue,
+  getNamedVisitors,
   reconcileIdentity,
+  registerOrUpdateVisitor,
   deleteVisitorIdentity,
 } from '@/lib/api/advancedpeopleanalytics';
 import { listEmployees } from '@/lib/api/employees';
 import { getMediaCropUrl } from '@/lib/apiClient';
-import type { ReviewQueueCandidate } from '@/types/advancedpeopleanalytics';
+import type { ReviewQueueCandidate, NamedVisitorItem } from '@/types/advancedpeopleanalytics';
 import type { Employee } from '@/types/employees';
+
+const NEW_EMPLOYEE_VALUE = '__NEW_EMPLOYEE__';
 
 interface ReviewQueueBannerProps {
   targetDate?: string;
@@ -38,8 +45,18 @@ interface ReviewQueueBannerProps {
 export function ReviewQueueBanner({ targetDate, onReconciled }: ReviewQueueBannerProps) {
   const [candidates, setCandidates] = useState<ReviewQueueCandidate[]>([]);
   const [employees, setEmployees] = useState<Employee[]>([]);
+  const [namedVisitors, setNamedVisitors] = useState<NamedVisitorItem[]>([]);
   const [isExpanded, setIsExpanded] = useState(true);
   const [isLoading, setIsLoading] = useState(true);
+
+  // Multi-card Selection State
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [pendingEmployeeTarget, setPendingEmployeeTarget] = useState<{
+    id: string;
+    name: string;
+    code?: string;
+  } | null>(null);
+  const [isBatchAssigning, setIsBatchAssigning] = useState(false);
 
   // Photo Zoom Preview Modal State
   const [previewPhotoCandidate, setPreviewPhotoCandidate] = useState<ReviewQueueCandidate | null>(null);
@@ -49,7 +66,11 @@ export function ReviewQueueBanner({ targetDate, onReconciled }: ReviewQueueBanne
   const [activeCandidate, setActiveCandidate] = useState<ReviewQueueCandidate | null>(null);
   const [reconcileMode, setReconcileMode] = useState<'employee' | 'visitor'>('employee');
   const [selectedEmpId, setSelectedEmpId] = useState<string>('');
+  const [newEmpFirstName, setNewEmpFirstName] = useState<string>('');
+  const [newEmpLastName, setNewEmpLastName] = useState<string>('');
+  const [newEmpCode, setNewEmpCode] = useState<string>('');
   const [visitorName, setVisitorName] = useState<string>('');
+  const [selectedVisitorId, setSelectedVisitorId] = useState<string>('');
   const [autoMerge, setAutoMerge] = useState<boolean>(true);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
 
@@ -73,6 +94,7 @@ export function ReviewQueueBanner({ targetDate, onReconciled }: ReviewQueueBanne
   useEffect(() => {
     loadQueue();
     loadEmployees();
+    loadNamedVisitors();
   }, [targetDate]);
 
   const loadQueue = async () => {
@@ -100,24 +122,123 @@ export function ReviewQueueBanner({ targetDate, onReconciled }: ReviewQueueBanne
     }
   };
 
+  const loadNamedVisitors = async () => {
+    try {
+      const res = await getNamedVisitors();
+      if (res?.data) {
+        setNamedVisitors(res.data);
+      }
+    } catch (err) {
+      // quiet
+    }
+  };
+
+  const toggleSelectCard = (identityId: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(identityId) ? prev.filter((id) => id !== identityId) : [...prev, identityId]
+    );
+  };
+
   const openReconcile = (candidate: ReviewQueueCandidate, mode: 'employee' | 'visitor') => {
     setActiveCandidate(candidate);
     setReconcileMode(mode);
     setSelectedEmpId(candidate.suggested_employee_id || '');
+    setNewEmpFirstName('');
+    setNewEmpLastName('');
+    setNewEmpCode('');
     setVisitorName('');
+    setSelectedVisitorId('');
     setAutoMerge(true);
   };
 
-  const handleReconcileSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleBatchAssignToPendingEmployee = async () => {
+    if (!pendingEmployeeTarget || selectedIds.length === 0) return;
+    setIsBatchAssigning(true);
+    try {
+      const [primaryId, ...restIds] = selectedIds;
+      const res = await reconcileIdentity(primaryId, {
+        target_employee_id: pendingEmployeeTarget.id,
+        extra_identity_ids: restIds.length > 0 ? restIds : undefined,
+        auto_merge_similar: true,
+        similarity_threshold: 0.65,
+      });
+      const mergedCount = res?.data?.merged_cards_count ?? selectedIds.length;
+      toast.success(`Assigned ${mergedCount} card(s) to ${pendingEmployeeTarget.name}!`);
+      setSelectedIds([]);
+      setPendingEmployeeTarget(null);
+      await Promise.all([loadQueue(), loadEmployees()]);
+      if (onReconciled) onReconciled();
+    } catch (err: any) {
+      toast.error(err.message || 'Failed to assign selected cards');
+    } finally {
+      setIsBatchAssigning(false);
+    }
+  };
+
+  const submitReconcile = async (selectMoreAfterSave: boolean) => {
     if (!activeCandidate) return;
 
-    if (reconcileMode === 'employee' && !selectedEmpId) {
-      toast.error('Please select an employee');
-      return;
+    const extraIds = selectedIds.filter((id) => id !== activeCandidate.identity_id);
+
+    if (reconcileMode === 'employee') {
+      if (!selectedEmpId) {
+        toast.error('Please select an employee or create a new one');
+        return;
+      }
+
+      if (selectedEmpId === NEW_EMPLOYEE_VALUE) {
+        if (!newEmpFirstName.trim() || !newEmpLastName.trim() || !newEmpCode.trim()) {
+          toast.error('First name, last name, and employee code are required');
+          return;
+        }
+        setIsSubmitting(true);
+        try {
+          const regRes = await registerOrUpdateVisitor({
+            identity_id: activeCandidate.identity_id,
+            registration_type: 'new_employee',
+            first_name: newEmpFirstName.trim(),
+            last_name: newEmpLastName.trim(),
+            employee_code: newEmpCode.trim(),
+            retroactive_attendance: true,
+          });
+          const createdEmpId = regRes?.data?.employee_id;
+          const createdFullName =
+            regRes?.data?.name || `${newEmpFirstName.trim()} ${newEmpLastName.trim()}`;
+          const createdCode = regRes?.data?.employee_code || newEmpCode.trim();
+
+          if (createdEmpId) {
+            await reconcileIdentity(activeCandidate.identity_id, {
+              target_employee_id: createdEmpId,
+              extra_identity_ids: extraIds.length > 0 ? extraIds : undefined,
+              auto_merge_similar: autoMerge,
+              similarity_threshold: 0.65,
+            });
+          }
+
+          toast.success(`Registered ${createdFullName} (${createdCode}) as Employee!`);
+          setSelectedIds([]);
+          setActiveCandidate(null);
+          await Promise.all([loadQueue(), loadEmployees()]);
+          if (onReconciled) onReconciled();
+
+          if (selectMoreAfterSave && createdEmpId) {
+            setPendingEmployeeTarget({
+              id: createdEmpId,
+              name: createdFullName,
+              code: createdCode,
+            });
+          }
+        } catch (err: any) {
+          toast.error(err.message || 'Failed to register new employee');
+        } finally {
+          setIsSubmitting(false);
+        }
+        return;
+      }
     }
-    if (reconcileMode === 'visitor' && !visitorName.trim()) {
-      toast.error('Please provide a visitor name');
+
+    if (reconcileMode === 'visitor' && !selectedVisitorId && !visitorName.trim()) {
+      toast.error('Please pick a named visitor or enter a new visitor name');
       return;
     }
 
@@ -125,20 +246,22 @@ export function ReviewQueueBanner({ targetDate, onReconciled }: ReviewQueueBanne
     try {
       const payload = {
         target_employee_id: reconcileMode === 'employee' ? selectedEmpId : undefined,
-        or_visitor_name: reconcileMode === 'visitor' ? visitorName.trim() : undefined,
+        target_visitor_identity_id:
+          reconcileMode === 'visitor' && selectedVisitorId ? selectedVisitorId : undefined,
+        or_visitor_name:
+          reconcileMode === 'visitor' && !selectedVisitorId ? visitorName.trim() : undefined,
+        extra_identity_ids: extraIds.length > 0 ? extraIds : undefined,
         auto_merge_similar: autoMerge,
         similarity_threshold: 0.65,
       };
 
       const res = await reconcileIdentity(activeCandidate.identity_id, payload);
       if (res?.data) {
-        const mergedCount = res.data.merged_identities_count || 0;
-        const eventsCount = res.data.updated_events_count || 0;
-        toast.success(
-          `Reconciled! Merged ${mergedCount} similar visitor card(s) & updated ${eventsCount} event(s) across cameras.`
-        );
+        const mergedCount = res.data.merged_cards_count ?? 1;
+        toast.success(res.data.message || `Reconciled ${mergedCount} card(s) successfully!`);
+        setSelectedIds([]);
         setActiveCandidate(null);
-        await loadQueue();
+        await Promise.all([loadQueue(), loadEmployees(), loadNamedVisitors()]);
         if (onReconciled) onReconciled();
       } else {
         toast.error(res?.message || 'Failed to reconcile identity');
@@ -148,6 +271,11 @@ export function ReviewQueueBanner({ targetDate, onReconciled }: ReviewQueueBanne
     } finally {
       setIsSubmitting(false);
     }
+  };
+
+  const handleReconcileSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await submitReconcile(false);
   };
 
   if (!isLoading && candidates.length === 0) {
@@ -195,6 +323,91 @@ export function ReviewQueueBanner({ targetDate, onReconciled }: ReviewQueueBanne
           </button>
         </div>
 
+        {/* Batch Selection / Pending New Employee Action Bar */}
+        {isExpanded && (pendingEmployeeTarget || selectedIds.length > 0) && (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-indigo-500/30 bg-indigo-50 dark:bg-indigo-500/10 px-4 py-3 animate-in fade-in duration-150">
+            {pendingEmployeeTarget ? (
+              <>
+                <div className="flex items-center gap-2 text-xs text-indigo-900 dark:text-indigo-200">
+                  <UserCheck className="h-4 w-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                  <span>
+                    Select more matching cards for{' '}
+                    <strong className="font-bold">{pendingEmployeeTarget.name}</strong>
+                    {pendingEmployeeTarget.code ? ` (${pendingEmployeeTarget.code})` : ''} —{' '}
+                    <span className="font-semibold">{selectedIds.length}</span> selected
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={selectedIds.length === 0 || isBatchAssigning}
+                    onClick={handleBatchAssignToPendingEmployee}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50 transition-colors cursor-pointer"
+                  >
+                    {isBatchAssigning ? (
+                      <>
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" /> Assigning...
+                      </>
+                    ) : (
+                      <>
+                        <Check className="h-3.5 w-3.5" /> Assign Selected ({selectedIds.length})
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPendingEmployeeTarget(null);
+                      setSelectedIds([]);
+                    }}
+                    className="rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-semibold text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                  >
+                    Skip / Done
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="flex items-center gap-2 text-xs text-indigo-900 dark:text-indigo-200">
+                  <Users className="h-4 w-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                  <span>
+                    <strong className="font-bold">{selectedIds.length}</strong> card(s) selected
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const first = candidates.find((c) => c.identity_id === selectedIds[0]);
+                      if (first) openReconcile(first, 'employee');
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 transition-colors cursor-pointer"
+                  >
+                    <UserCheck className="h-3.5 w-3.5" /> Assign Selected to Employee
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const first = candidates.find((c) => c.identity_id === selectedIds[0]);
+                      if (first) openReconcile(first, 'visitor');
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-semibold text-foreground hover:bg-muted transition-colors cursor-pointer"
+                  >
+                    <UserPlus className="h-3.5 w-3.5" /> Merge as Visitor
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedIds([])}
+                    className="rounded-lg px-2.5 py-1.5 text-xs font-medium text-muted-foreground hover:text-foreground cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
         {/* Expandable Candidate Grid */}
         {isExpanded && (
           <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 animate-in fade-in duration-200">
@@ -202,12 +415,30 @@ export function ReviewQueueBanner({ targetDate, onReconciled }: ReviewQueueBanne
               const crop = cand.crop_url ? getMediaCropUrl(cand.crop_url) : null;
               const hasSuggestion =
                 cand.suggested_employee_name && cand.suggested_similarity;
+              const isSelected = selectedIds.includes(cand.identity_id);
 
               return (
                 <div
                   key={cand.identity_id}
-                  className="rounded-xl border border-border/80 bg-card/90 backdrop-blur-sm p-4 flex flex-col justify-between hover:border-amber-500/40 transition-all shadow-sm"
+                  className={`relative rounded-xl border bg-card/90 backdrop-blur-sm p-4 flex flex-col justify-between transition-all shadow-sm ${
+                    isSelected
+                      ? 'border-indigo-500 ring-2 ring-indigo-500/30'
+                      : 'border-border/80 hover:border-amber-500/40'
+                  }`}
                 >
+                  {/* Selection Checkbox */}
+                  <button
+                    type="button"
+                    onClick={() => toggleSelectCard(cand.identity_id)}
+                    title={isSelected ? 'Deselect card' : 'Select card for batch merge'}
+                    className={`absolute top-2.5 right-2.5 h-5 w-5 rounded-md border flex items-center justify-center transition-colors cursor-pointer ${
+                      isSelected
+                        ? 'bg-indigo-600 border-indigo-600 text-white'
+                        : 'bg-card border-border text-transparent hover:border-indigo-400'
+                    }`}
+                  >
+                    <Check className="h-3 w-3" />
+                  </button>
                   <div className="flex items-start gap-3">
                     {/* Face / Person Crop - Clickable to Zoom */}
                     <div
@@ -460,37 +691,148 @@ export function ReviewQueueBanner({ targetDate, onReconciled }: ReviewQueueBanne
               </div>
 
               {reconcileMode === 'employee' ? (
-                <div>
-                  <label className="block text-xs font-semibold text-foreground mb-1.5">
-                    Assign To Employee
-                  </label>
-                  <select
-                    value={selectedEmpId}
-                    onChange={(e) => setSelectedEmpId(e.target.value)}
-                    required
-                    className="w-full px-3 py-2 text-xs rounded-xl border border-border bg-card focus:outline-none focus:border-indigo-500 text-foreground"
-                  >
-                    <option value="">-- Choose Employee --</option>
-                    {employees.map((emp) => (
-                      <option key={emp.id} value={emp.id}>
-                        {emp.first_name} {emp.last_name} {emp.employee_code ? `(${emp.employee_code})` : ''}
-                      </option>
-                    ))}
-                  </select>
+                <div className="space-y-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-foreground mb-1.5">
+                      Assign To Employee
+                    </label>
+                    <select
+                      value={selectedEmpId}
+                      onChange={(e) => setSelectedEmpId(e.target.value)}
+                      required
+                      className="w-full px-3 py-2 text-xs rounded-xl border border-border bg-card focus:outline-none focus:border-indigo-500 text-foreground"
+                    >
+                      <option value="">-- Choose Employee --</option>
+                      <option value={NEW_EMPLOYEE_VALUE}>+ Create New Employee...</option>
+                      {employees.map((emp) => (
+                        <option key={emp.id} value={emp.id}>
+                          {emp.first_name} {emp.last_name} {emp.employee_code ? `(${emp.employee_code})` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {selectedEmpId === NEW_EMPLOYEE_VALUE && (
+                    <div className="rounded-xl border border-indigo-500/25 bg-indigo-50/50 dark:bg-indigo-500/10 p-3 space-y-2.5">
+                      <p className="text-[11px] font-semibold text-indigo-700 dark:text-indigo-300">
+                        New Employee Details
+                      </p>
+                      <div className="grid grid-cols-2 gap-2">
+                        <input
+                          type="text"
+                          placeholder="First Name *"
+                          value={newEmpFirstName}
+                          onChange={(e) => setNewEmpFirstName(e.target.value)}
+                          required
+                          className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-border bg-card focus:outline-none focus:border-indigo-500 text-foreground"
+                        />
+                        <input
+                          type="text"
+                          placeholder="Last Name *"
+                          value={newEmpLastName}
+                          onChange={(e) => setNewEmpLastName(e.target.value)}
+                          required
+                          className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-border bg-card focus:outline-none focus:border-indigo-500 text-foreground"
+                        />
+                      </div>
+                      <input
+                        type="text"
+                        placeholder="Employee Code (e.g., 1067) *"
+                        value={newEmpCode}
+                        onChange={(e) => setNewEmpCode(e.target.value)}
+                        required
+                        className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-border bg-card focus:outline-none focus:border-indigo-500 text-foreground"
+                      />
+                    </div>
+                  )}
                 </div>
               ) : (
-                <div>
-                  <label className="block text-xs font-semibold text-foreground mb-1.5">
-                    Visitor Full Name
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="e.g., Guest Alex"
-                    value={visitorName}
-                    onChange={(e) => setVisitorName(e.target.value)}
-                    required
-                    className="w-full px-3 py-2 text-xs rounded-xl border border-border bg-card focus:outline-none focus:border-indigo-500 text-foreground"
-                  />
+                <div className="space-y-2.5">
+                  <div>
+                    <label className="block text-xs font-semibold text-foreground mb-1.5">
+                      Search Existing Named Visitor or Enter New Name
+                    </label>
+                    <div className="relative">
+                      <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        placeholder="Type visitor name (e.g., Guest Alex)..."
+                        value={visitorName}
+                        onChange={(e) => {
+                          setVisitorName(e.target.value);
+                          setSelectedVisitorId('');
+                        }}
+                        className="w-full pl-8 pr-3 py-2 text-xs rounded-xl border border-border bg-card focus:outline-none focus:border-indigo-500 text-foreground"
+                      />
+                    </div>
+                  </div>
+
+                  {namedVisitors.length > 0 && (
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                        <span>Named Visitors ({namedVisitors.length})</span>
+                        {selectedVisitorId && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedVisitorId('');
+                              setVisitorName('');
+                            }}
+                            className="text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                          >
+                            Clear selection
+                          </button>
+                        )}
+                      </div>
+                      <div className="max-h-36 overflow-y-auto rounded-xl border border-border bg-muted/20 divide-y divide-border/60">
+                        {namedVisitors
+                          .filter((nv) =>
+                            !visitorName.trim() ||
+                            nv.name.toLowerCase().includes(visitorName.trim().toLowerCase())
+                          )
+                          .map((nv) => {
+                            const isPicked = selectedVisitorId === nv.identity_id;
+                            return (
+                              <button
+                                key={nv.identity_id}
+                                type="button"
+                                onClick={() => {
+                                  setSelectedVisitorId(nv.identity_id);
+                                  setVisitorName(nv.name);
+                                }}
+                                className={`w-full flex items-center gap-2.5 px-3 py-2 text-left text-xs transition-colors cursor-pointer ${
+                                  isPicked
+                                    ? 'bg-indigo-50 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-200 font-semibold'
+                                    : 'hover:bg-muted/60 text-foreground'
+                                }`}
+                              >
+                                {nv.crop_url ? (
+                                  <img
+                                    src={getMediaCropUrl(nv.crop_url)}
+                                    alt={nv.name}
+                                    className="h-6 w-6 rounded-md object-cover border border-border shrink-0"
+                                  />
+                                ) : (
+                                  <div className="h-6 w-6 rounded-md bg-muted flex items-center justify-center shrink-0">
+                                    <UserPlus className="h-3 w-3 text-muted-foreground" />
+                                  </div>
+                                )}
+                                <span className="truncate flex-1">{nv.name}</span>
+                                {isPicked && <Check className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />}
+                              </button>
+                            );
+                          })}
+                        {namedVisitors.filter((nv) =>
+                          !visitorName.trim() ||
+                          nv.name.toLowerCase().includes(visitorName.trim().toLowerCase())
+                        ).length === 0 && (
+                          <div className="px-3 py-2 text-[11px] text-muted-foreground">
+                            No matching named visitor — submitting will create &quot;{visitorName.trim()}&quot;.
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -515,25 +857,40 @@ export function ReviewQueueBanner({ targetDate, onReconciled }: ReviewQueueBanne
               </div>
 
               {/* Submit Buttons */}
-              <div className="flex items-center justify-end gap-3 pt-3">
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-3">
                 <button
                   type="button"
                   onClick={() => setActiveCandidate(null)}
                   disabled={isSubmitting}
-                  className="rounded-xl border border-border px-4 py-2 text-xs font-semibold text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
+                  className="rounded-xl border border-border px-3.5 py-2 text-xs font-semibold text-muted-foreground hover:bg-muted hover:text-foreground transition-colors cursor-pointer"
                 >
                   Cancel
                 </button>
+                {reconcileMode === 'employee' && selectedEmpId === NEW_EMPLOYEE_VALUE && (
+                  <button
+                    type="button"
+                    disabled={isSubmitting}
+                    onClick={() => submitReconcile(true)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-500/40 bg-indigo-50 dark:bg-indigo-500/15 px-3.5 py-2 text-xs font-semibold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-500/25 disabled:opacity-50 transition-all cursor-pointer"
+                  >
+                    <Users className="h-3.5 w-3.5" />
+                    Save &amp; Select More Cards
+                  </button>
+                )}
                 <button
                   type="submit"
                   disabled={isSubmitting}
-                  className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50 transition-all shadow-md shadow-indigo-600/20"
+                  className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50 transition-all shadow-md shadow-indigo-600/20 cursor-pointer"
                 >
                   {isSubmitting ? (
                     <>
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
                       Merging Cards...
                     </>
+                  ) : reconcileMode === 'employee' && selectedEmpId === NEW_EMPLOYEE_VALUE ? (
+                    'Save'
+                  ) : selectedIds.length > 1 ? (
+                    `Confirm & Merge (${selectedIds.length})`
                   ) : (
                     'Confirm & Re-evaluate'
                   )}

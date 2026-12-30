@@ -1001,19 +1001,23 @@ export function FloorPlanCanvas({
   // Local state for interactive positioning & lines before bulk saving
   const [localCameras, setLocalCameras] = useState<CameraNode[]>(cameras);
   const [localLines, setLocalLines] = useState<SpatialLine[]>(initialLines);
-  const [localZones, setLocalZones] = useState<SpatialZone[]>(() => {
+  const [localZones, setLocalZones] = useState<SpatialZone[]>(() =>
+    reconstructZonesFromLines(initialLines, initialZones)
+  );
+
+  // Hydrate persisted zones from localStorage on client mount only to avoid SSR mismatch
+  useEffect(() => {
     try {
       const storageKey = `vigilens_zones_${floorPlan?.id || 'default'}`;
-      const saved = typeof window !== 'undefined' ? localStorage.getItem(storageKey) : null;
+      const saved = localStorage.getItem(storageKey);
       if (saved) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          return reconstructZonesFromLines(initialLines, parsed);
+          setLocalZones(reconstructZonesFromLines(initialLines, parsed));
         }
       }
     } catch {}
-    return reconstructZonesFromLines(initialLines, initialZones);
-  });
+  }, [floorPlan?.id]);
   const [selectedZoneId, setSelectedZoneId] = useState<string | null>(null);
   const [hoveredZoneId, setHoveredZoneId] = useState<string | null>(null);
   const [hoveredLineIndex, setHoveredLineIndex] = useState<number | null>(null);

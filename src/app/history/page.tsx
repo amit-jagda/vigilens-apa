@@ -22,6 +22,7 @@ import {
   deleteAdvancedSession,
   resetAnalyticsData,
   rerunAdvancedSession,
+  resumeAdvancedSession,
   getAnnotatedVideoUrl,
 } from '@/lib/api/advancedpeopleanalytics';
 import type { AdvancedAnalyticsSession } from '@/types/advancedpeopleanalytics';
@@ -32,6 +33,7 @@ export default function HistoryPage() {
   const [isLoading, setIsLoading] = useState(true);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [rerunningId, setRerunningId] = useState<string | null>(null);
+  const [resumingId, setResumingId] = useState<string | null>(null);
   const [sessionToDelete, setSessionToDelete] = useState<AdvancedAnalyticsSession | null>(null);
   const [isResetConfirmOpen, setIsResetConfirmOpen] = useState(false);
   const [isResetting, setIsResetting] = useState(false);
@@ -68,6 +70,23 @@ export default function HistoryPage() {
       toast.error('Failed to rerun analysis', { id: 'session-status-toast' });
     } finally {
       setRerunningId(null);
+    }
+  };
+
+  const handleResume = async (session: AdvancedAnalyticsSession) => {
+    setResumingId(session.id);
+    try {
+      const res = await resumeAdvancedSession(session.id);
+      if (res?.data) {
+        toast.success(`Resuming "${session.video_name}" from ${session.checkpoint_progress ?? 0}% checkpoint...`, { id: 'session-status-toast' });
+        router.push(`/analytics?sessionId=${res.data.id}`);
+      } else {
+        toast.error(res?.message || 'Failed to resume session', { id: 'session-status-toast' });
+      }
+    } catch {
+      toast.error('Failed to resume session', { id: 'session-status-toast' });
+    } finally {
+      setResumingId(null);
     }
   };
 
@@ -118,162 +137,234 @@ export default function HistoryPage() {
           <button
             type="button"
             onClick={fetchSessions}
-            className="flex items-center gap-1.5 rounded-xl border border-border bg-card px-3 py-2 text-xs font-semibold text-foreground hover:bg-accent shadow-sm cursor-pointer"
+            className="flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:bg-secondary transition-colors cursor-pointer"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${isLoading ? 'animate-spin' : ''}`} /> Refresh
           </button>
           <button
             type="button"
             onClick={() => setIsResetConfirmOpen(true)}
-            className="flex items-center gap-1.5 rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs font-semibold text-destructive hover:bg-destructive/20 shadow-sm cursor-pointer"
+            className="flex items-center gap-1.5 rounded-lg border border-destructive/25 bg-destructive/5 px-3 py-1.5 text-xs font-medium text-destructive hover:bg-destructive/10 transition-colors cursor-pointer"
           >
-            <Trash2 className="h-3.5 w-3.5" /> Clear All Data
+            <Trash2 className="h-3.5 w-3.5" /> Clear All
           </button>
         </div>
       </div>
 
-      {/* Sessions Grid / Table */}
+      {/* Overview Statistical Summary */}
+      {!isLoading && sessions.length > 0 && (
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3.5">
+          <div className="rounded-xl border border-border bg-card p-4 shadow-2xs">
+            <span className="text-[11px] font-medium text-muted-foreground">Total Sessions</span>
+            <div className="mt-1.5 text-2xl font-bold tracking-tight tabular-nums text-foreground">
+              {sessions.length}
+            </div>
+          </div>
+          <div className="rounded-xl border border-border bg-card p-4 shadow-2xs">
+            <span className="text-[11px] font-medium text-muted-foreground">Completed</span>
+            <div className="mt-1.5 text-2xl font-bold tracking-tight tabular-nums text-emerald-600 dark:text-emerald-400">
+              {sessions.filter((s) => (s.status || '').toUpperCase() === 'COMPLETED').length}
+            </div>
+          </div>
+          <div className="rounded-xl border border-border bg-card p-4 shadow-2xs">
+            <span className="text-[11px] font-medium text-muted-foreground">Total People Tracked</span>
+            <div className="mt-1.5 text-2xl font-bold tracking-tight tabular-nums text-primary">
+              {sessions.reduce((acc, s) => acc + (s.total_person_count ?? s.total_people_detected ?? 0), 0)}
+            </div>
+          </div>
+          <div className="rounded-xl border border-border bg-card p-4 shadow-2xs">
+            <span className="text-[11px] font-medium text-muted-foreground">Employees / Visitors</span>
+            <div className="mt-1.5 text-2xl font-bold tracking-tight tabular-nums text-foreground">
+              <span className="text-emerald-600 dark:text-emerald-400">
+                {sessions.reduce((acc, s) => acc + (s.employee_count ?? s.employees_detected_count ?? 0), 0)}
+              </span>
+              <span className="text-muted-foreground/50 mx-1.5">/</span>
+              <span className="text-amber-600 dark:text-amber-400">
+                {sessions.reduce((acc, s) => acc + (s.visitor_count ?? s.unique_visitors_count ?? 0), 0)}
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Sessions List */}
       {isLoading ? (
         <div className="flex h-64 items-center justify-center">
-          <RefreshCw className="h-8 w-8 animate-spin text-primary" />
+          <RefreshCw className="h-7 w-7 animate-spin text-primary" />
         </div>
       ) : sessions.length > 0 ? (
-        <div className="grid grid-cols-1 gap-5">
-          {sessions.map((s) => (
-            <div
-              key={s.id}
-              className="rounded-2xl border border-border bg-card shadow-sm transition-all hover:border-primary/40 overflow-hidden flex flex-col md:flex-row"
-            >
-              {/* Left Side: 32-38% Video Thumbnail / Preview */}
-              <div 
-                onClick={() => router.push(`/analytics?sessionId=${s.id}`)}
-                className="w-full md:w-[35%] min-h-[170px] md:min-h-[195px] relative bg-black flex items-center justify-center overflow-hidden group border-b md:border-b-0 md:border-r border-border/60 cursor-pointer shrink-0"
+        <div className="grid grid-cols-1 gap-4">
+          {sessions.map((s) => {
+            const upperStatus = (s.status || '').toUpperCase();
+            const isCompleted = upperStatus === 'COMPLETED';
+            const isProcessing = upperStatus === 'PROCESSING';
+            const empCount = s.employee_count ?? s.employees_detected_count ?? 0;
+            const visCount = s.visitor_count ?? s.unique_visitors_count ?? 0;
+            const totalCount = s.total_person_count ?? s.total_people_detected ?? 0;
+            const inCount = s.entry_count ?? s.line_crossings_in_count ?? 0;
+            const outCount = s.exit_count ?? s.line_crossings_out_count ?? 0;
+
+            return (
+              <div
+                key={s.id}
+                className="rounded-2xl border border-border bg-card shadow-2xs hover:shadow-md hover:border-primary/35 transition-all overflow-hidden flex flex-col md:flex-row"
               >
-                <video
-                  src={`${getAnnotatedVideoUrl(s.id)}#t=0.5`}
-                  preload="metadata"
-                  muted
-                  playsInline
-                  className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
-                  onLoadedMetadata={(e) => {
-                    try {
-                      (e.target as HTMLVideoElement).currentTime = 0.5;
-                    } catch {}
-                  }}
-                />
-                <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-black/30 pointer-events-none" />
-                
-                {/* Floating Play Button */}
-                <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-                  <div className="h-11 w-11 rounded-full bg-primary/90 text-primary-foreground flex items-center justify-center shadow-lg transform transition-transform group-hover:scale-110">
-                    <Play className="h-5 w-5 fill-current ml-0.5" />
+                {/* Left Side: Compact Video Preview */}
+                <div
+                  onClick={() => router.push(`/analytics?sessionId=${s.id}`)}
+                  className="w-full md:w-[30%] h-[185px] md:h-auto md:min-h-[190px] relative bg-slate-950 flex items-center justify-center overflow-hidden group border-b md:border-b-0 md:border-r border-border cursor-pointer shrink-0"
+                >
+                  <video
+                    src={`${getAnnotatedVideoUrl(s.id)}#t=0.5`}
+                    preload="metadata"
+                    muted
+                    playsInline
+                    className="absolute inset-0 w-full h-full object-contain transition-transform duration-300 group-hover:scale-105"
+                    onLoadedMetadata={(e) => {
+                      try {
+                        (e.target as HTMLVideoElement).currentTime = 0.5;
+                      } catch {}
+                    }}
+                  />
+                  <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-black/15 pointer-events-none" />
+
+                  <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                    <div className="h-10 w-10 rounded-full bg-white/90 text-primary flex items-center justify-center shadow-md transition-transform group-hover:scale-110">
+                      <Play className="h-4 w-4 fill-current ml-0.5" />
+                    </div>
                   </div>
-                </div>
 
-                {/* Video Title & Date Overlay on Thumbnail */}
-                <div className="absolute bottom-2.5 left-3 right-3 pointer-events-none">
-                  <p className="text-xs font-bold text-white truncate drop-shadow-md flex items-center gap-1.5">
-                    <Video className="h-3.5 w-3.5 text-primary shrink-0" />
-                    <span className="truncate">{s.video_name}</span>
-                  </p>
-                  <span className="text-[11px] text-white/80 flex items-center gap-1 drop-shadow-sm mt-0.5">
-                    <Calendar className="h-3 w-3" />
-                    {s.created_at ? new Date(s.created_at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' }) : 'N/A'}
-                  </span>
-                </div>
-              </div>
-
-              {/* Right Side: 65% Info, Employees/Visitors Metrics & Actions */}
-              <div className="w-full md:w-[65%] p-4 sm:p-5 flex flex-col justify-between space-y-4">
-                {/* Top Row: Title, Status, Actions */}
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-border/50 pb-3">
-                  <div className="flex items-center gap-2">
-                    <span
-                      className={`rounded-lg px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider ${
-                        (s.status || '').toUpperCase() === 'COMPLETED'
-                          ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
-                          : (s.status || '').toUpperCase() === 'PROCESSING'
-                          ? 'bg-blue-500/10 text-blue-400 border border-blue-500/20'
-                          : 'bg-rose-500/10 text-rose-400 border border-rose-500/20'
-                      }`}
-                    >
-                      {s.status}
-                    </span>
-                    <span className="text-xs font-semibold text-foreground truncate max-w-[220px]">
+                  <div className="absolute bottom-2.5 left-3 right-3 pointer-events-none">
+                    <p className="text-xs font-semibold text-white truncate drop-shadow-sm">
                       {s.video_name}
+                    </p>
+                    <span className="text-[11px] text-white/75 flex items-center gap-1 mt-0.5">
+                      <Calendar className="h-3 w-3" />
+                      {s.created_at ? new Date(s.created_at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' }) : 'N/A'}
                     </span>
-                  </div>
-
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <button
-                      type="button"
-                      onClick={() => handleRerun(s)}
-                      disabled={rerunningId === s.id || (s.status || '').toUpperCase() === 'PROCESSING'}
-                      className="flex items-center gap-1.5 rounded-xl border border-primary/30 bg-primary/10 px-3 py-1.5 text-xs font-bold text-primary hover:bg-primary/20 shadow-sm disabled:opacity-50 transition-all cursor-pointer"
-                      title="Rerun video analytics with same parameters"
-                    >
-                      <Play className={`h-3.5 w-3.5 ${rerunningId === s.id ? 'animate-spin' : 'fill-primary'}`} />
-                      {rerunningId === s.id ? 'Rerunning...' : 'Rerun'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => router.push(`/analytics?sessionId=${s.id}`)}
-                      className="flex items-center gap-1 rounded-xl bg-primary px-3 py-1.5 text-xs font-bold text-primary-foreground hover:bg-primary/90 shadow-sm cursor-pointer"
-                    >
-                      <Eye className="h-3.5 w-3.5" /> {(s.status || '').toUpperCase() === 'COMPLETED' ? 'View Dashboard' : 'View Processing'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setSessionToDelete(s)}
-                      className="rounded-xl border border-destructive/30 bg-destructive/10 p-2 text-destructive hover:bg-destructive/20 shadow-sm cursor-pointer"
-                      title="Delete session"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
                   </div>
                 </div>
 
-                {/* Metrics Grid: Prominent Employees & Visitors */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-                  <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/20 p-3">
-                    <span className="text-emerald-400 font-semibold block text-[11px] flex items-center gap-1">
-                      <UserCheck className="h-3.5 w-3.5 text-emerald-400" /> Employees
-                    </span>
-                    <span className="font-extrabold text-emerald-400 text-lg mt-0.5 block">
-                      {s.employee_count ?? s.employees_detected_count ?? 0}
-                    </span>
+                {/* Right Side: Minimal Header + Statistical Values */}
+                <div className="w-full md:w-[70%] p-5 flex flex-col justify-between gap-4">
+                  {/* Top Row: Status + Actions */}
+                  <div className="flex flex-wrap items-center justify-between gap-2.5">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold border ${
+                          isCompleted
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30'
+                            : isProcessing
+                            ? 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-500/15 dark:text-blue-300 dark:border-blue-500/30'
+                            : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-500/15 dark:text-rose-300 dark:border-rose-500/30'
+                        }`}
+                      >
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            isCompleted ? 'bg-emerald-500 dark:bg-emerald-400' : isProcessing ? 'bg-blue-500 dark:bg-blue-400 animate-pulse' : 'bg-rose-500 dark:bg-rose-400'
+                          }`}
+                        />
+                        {upperStatus}
+                        {isProcessing && (s.completed_percentage || s.checkpoint_progress) ? (
+                          <span className="ml-0.5 tabular-nums">
+                            · {s.completed_percentage || s.checkpoint_progress}%
+                          </span>
+                        ) : null}
+                      </span>
+                      <span className="text-sm font-semibold text-foreground truncate max-w-[240px]" title={s.video_name}>
+                        {s.video_name}
+                      </span>
+                      {s.has_checkpoint && !isCompleted && !s.is_actively_running && (
+                        <span className="rounded-full px-2.5 py-0.5 text-[11px] font-semibold border bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30">
+                          Paused at {s.checkpoint_progress ?? 0}%
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      {s.has_checkpoint && !isCompleted && !s.is_actively_running && (
+                        <button
+                          type="button"
+                          onClick={() => handleResume(s)}
+                          disabled={resumingId === s.id}
+                          className="flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-700 hover:bg-amber-100 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-300 dark:hover:bg-amber-500/25 disabled:opacity-50 transition-colors cursor-pointer"
+                          title={`Resume interrupted session from ${s.checkpoint_progress ?? 0}%`}
+                        >
+                          <Play className={`h-3 w-3 ${resumingId === s.id ? 'animate-spin' : 'fill-amber-600 dark:fill-amber-300'}`} />
+                          {resumingId === s.id ? 'Resuming...' : `Resume (${s.checkpoint_progress ?? 0}%)`}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleRerun(s)}
+                        disabled={rerunningId === s.id || isProcessing}
+                        className="flex items-center gap-1 rounded-lg border border-border bg-card px-2.5 py-1.5 text-xs font-medium text-foreground hover:bg-secondary disabled:opacity-40 transition-colors cursor-pointer"
+                        title="Rerun analysis from start"
+                      >
+                        <RefreshCw className={`h-3 w-3 ${rerunningId === s.id ? 'animate-spin' : ''}`} />
+                        {rerunningId === s.id ? 'Rerunning' : 'Rerun'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => router.push(`/analytics?sessionId=${s.id}`)}
+                        className="flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground hover:bg-primary/90 transition-colors cursor-pointer"
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                        {isCompleted ? 'Dashboard' : 'View Live'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSessionToDelete(s)}
+                        className="rounded-lg p-1.5 text-muted-foreground hover:bg-destructive/10 hover:text-destructive transition-colors cursor-pointer"
+                        title="Delete session"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
                   </div>
 
-                  <div className="rounded-xl bg-amber-500/10 border border-amber-500/20 p-3">
-                    <span className="text-amber-400 font-semibold block text-[11px] flex items-center gap-1">
-                      <UserPlus className="h-3.5 w-3.5 text-amber-400" /> Visitors
-                    </span>
-                    <span className="font-extrabold text-amber-400 text-lg mt-0.5 block">
-                      {s.visitor_count ?? s.unique_visitors_count ?? 0}
-                    </span>
-                  </div>
+                  {/* Primary Statistical Values Grid */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <div className="rounded-xl bg-emerald-50/70 border border-emerald-200/70 dark:bg-emerald-500/10 dark:border-emerald-500/25 px-3.5 py-3">
+                      <span className="text-emerald-700 dark:text-emerald-400 font-medium text-[11px] flex items-center gap-1">
+                        <UserCheck className="h-3.5 w-3.5" /> Employees
+                      </span>
+                      <span className="mt-1 block text-2xl font-bold tracking-tight tabular-nums text-emerald-700 dark:text-emerald-400">
+                        {empCount}
+                      </span>
+                    </div>
 
-                  <div className="rounded-xl bg-accent/20 border border-border/40 p-3">
-                    <span className="text-muted-foreground block text-[11px] flex items-center gap-1">
-                      <Users className="h-3.5 w-3.5 text-primary" /> Total People
-                    </span>
-                    <span className="font-bold text-foreground text-base mt-0.5 block">
-                      {s.total_person_count ?? s.total_people_detected ?? 0}
-                    </span>
-                  </div>
+                    <div className="rounded-xl bg-amber-50/70 border border-amber-200/70 dark:bg-amber-500/10 dark:border-amber-500/25 px-3.5 py-3">
+                      <span className="text-amber-700 dark:text-amber-400 font-medium text-[11px] flex items-center gap-1">
+                        <UserPlus className="h-3.5 w-3.5" /> Visitors
+                      </span>
+                      <span className="mt-1 block text-2xl font-bold tracking-tight tabular-nums text-amber-700 dark:text-amber-400">
+                        {visCount}
+                      </span>
+                    </div>
 
-                  <div className="rounded-xl bg-accent/20 border border-border/40 p-3">
-                    <span className="text-muted-foreground block text-[11px] flex items-center gap-1">
-                      <TrendingUp className="h-3.5 w-3.5 text-sky-400" /> Gate In / Out
-                    </span>
-                    <span className="font-bold text-foreground text-base mt-0.5 block">
-                      {s.entry_count ?? s.line_crossings_in_count ?? 0} / {s.exit_count ?? s.line_crossings_out_count ?? 0}
-                    </span>
+                    <div className="rounded-xl bg-secondary/60 border border-border px-3.5 py-3">
+                      <span className="text-muted-foreground font-medium text-[11px] flex items-center gap-1">
+                        <Users className="h-3.5 w-3.5 text-primary" /> Total People
+                      </span>
+                      <span className="mt-1 block text-2xl font-bold tracking-tight tabular-nums text-foreground">
+                        {totalCount}
+                      </span>
+                    </div>
+
+                    <div className="rounded-xl bg-secondary/60 border border-border px-3.5 py-3">
+                      <span className="text-muted-foreground font-medium text-[11px] flex items-center gap-1">
+                        <TrendingUp className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" /> Gate In / Out
+                      </span>
+                      <span className="mt-1 block text-2xl font-bold tracking-tight tabular-nums text-foreground">
+                        {inCount} <span className="text-muted-foreground/50 font-normal">/</span> {outCount}
+                      </span>
+                    </div>
                   </div>
                 </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       ) : (
         <div className="rounded-2xl border border-dashed border-border bg-card p-12 text-center text-xs text-muted-foreground">

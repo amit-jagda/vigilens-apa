@@ -13,6 +13,7 @@ import type {
   HourlyDwellResponse,
   ReviewQueueCandidate,
   ReconcileIdentityPayload,
+  NamedVisitorItem,
   PhotoSearchResponse,
   DailyCheckinRecord,
   FloorPlan,
@@ -34,6 +35,7 @@ export const APA_ENDPOINTS = {
   SESSION_PEOPLE: (id: string) => `/advancedpeopleanalytics/sessions/${id}/people`,
   SESSION_VIDEO: (id: string) => `/advancedpeopleanalytics/sessions/${id}/video`,
   RERUN_SESSION: (id: string) => `/advancedpeopleanalytics/sessions/${id}/rerun`,
+  RESUME_SESSION: (id: string) => `/advancedpeopleanalytics/sessions/${id}/resume`,
   PEOPLE: '/advancedpeopleanalytics/people',
   TIMELINE: '/advancedpeopleanalytics/timeline',
   ASSOCIATE: '/advancedpeopleanalytics/associate',
@@ -45,6 +47,7 @@ export const APA_ENDPOINTS = {
   DAILY_CHECKINS: '/advancedpeopleanalytics/daily-checkins',
   HOURLY_DWELL: '/advancedpeopleanalytics/analytics/hourly-dwell',
   REVIEW_QUEUE: '/advancedpeopleanalytics/review-queue',
+  NAMED_VISITORS: '/advancedpeopleanalytics/named-visitors',
   RECONCILE_IDENTITY: (identityId: string) => `/advancedpeopleanalytics/identities/${identityId}/reconcile`,
   SEARCH_PHOTO: '/advancedpeopleanalytics/search/photo',
 };
@@ -282,13 +285,20 @@ export async function listAnalyticsSessions(): Promise<ApiResponse<AdvancedAnaly
   }
 }
 
-export async function getSessionDetails(sessionId: string): Promise<ApiResponse<AdvancedAnalyticsSession>> {
+export async function getSessionDetails(
+  sessionId: string,
+  options?: { silent?: boolean; timeout?: number },
+): Promise<ApiResponse<AdvancedAnalyticsSession>> {
   try {
     const response = await apiClient.get<ApiResponse<AdvancedAnalyticsSession>>(
       APA_ENDPOINTS.SESSION_DETAIL(sessionId),
+      options?.timeout ? { timeout: options.timeout } : undefined,
     );
     return response.data;
   } catch (error) {
+    if (options?.silent) {
+      throw error;
+    }
     return handleApiError(error, 'Failed to fetch session details');
   }
 }
@@ -312,6 +322,17 @@ export async function rerunAdvancedSession(sessionId: string): Promise<ApiRespon
     return response.data;
   } catch (error) {
     return handleApiError(error, 'Failed to rerun session');
+  }
+}
+
+export async function resumeAdvancedSession(sessionId: string): Promise<ApiResponse<AdvancedAnalyticsSession>> {
+  try {
+    const response = await apiClient.post<ApiResponse<AdvancedAnalyticsSession>>(
+      APA_ENDPOINTS.RESUME_SESSION(sessionId),
+    );
+    return response.data;
+  } catch (error) {
+    return handleApiError(error, 'Failed to resume session from checkpoint');
   }
 }
 
@@ -510,6 +531,17 @@ export async function getReviewQueue(targetDate?: string): Promise<ApiResponse<R
     return response.data;
   } catch (error) {
     return handleApiError(error, 'Failed to fetch identity review queue');
+  }
+}
+
+export async function getNamedVisitors(): Promise<ApiResponse<NamedVisitorItem[]>> {
+  try {
+    const response = await apiClient.get<ApiResponse<NamedVisitorItem[]>>(
+      APA_ENDPOINTS.NAMED_VISITORS
+    );
+    return response.data;
+  } catch (error) {
+    return handleApiError(error, 'Failed to fetch named visitors');
   }
 }
 

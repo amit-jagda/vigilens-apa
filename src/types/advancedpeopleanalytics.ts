@@ -98,6 +98,10 @@ export interface AdvancedAnalyticsSession {
   status: string;
   progress?: number;
   completed_percentage?: number;
+  has_checkpoint?: boolean;
+  checkpoint_progress?: number | null;
+  checkpoint_frame?: number | null;
+  is_actively_running?: boolean;
   current_step?: string;
   eta_seconds?: number;
   error_message?: string;
@@ -245,9 +249,17 @@ export interface ReviewQueueCandidate {
 
 export interface ReconcileIdentityPayload {
   target_employee_id?: string;
+  target_visitor_identity_id?: string;
   or_visitor_name?: string;
+  extra_identity_ids?: string[];
   auto_merge_similar?: boolean;
   similarity_threshold?: number;
+}
+
+export interface NamedVisitorItem {
+  identity_id: string;
+  name: string;
+  crop_url?: string;
 }
 
 export interface PhotoSearchAppearanceItem {

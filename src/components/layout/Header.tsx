@@ -1,14 +1,33 @@
 'use client';
 
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { usePathname } from 'next/navigation';
-import { Camera, UserCheck, SlidersHorizontal } from 'lucide-react';
+import { Camera, UserCheck, SlidersHorizontal, Sun, Moon } from 'lucide-react';
 import { useApaStore } from '@/stores/apaStore';
 
 export function Header() {
   const pathname = usePathname();
   const setIsSearchByPhotoOpen = useApaStore((s) => s.setIsSearchByPhotoOpen);
   const setIsDailyCheckinOpen = useApaStore((s) => s.setIsDailyCheckinOpen);
+  const [isDark, setIsDark] = useState(false);
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem('vigilens_theme');
+      const shouldBeDark = saved === 'dark';
+      setIsDark(shouldBeDark);
+      document.documentElement.classList.toggle('dark', shouldBeDark);
+    } catch {}
+  }, []);
+
+  const toggleTheme = () => {
+    const next = !isDark;
+    setIsDark(next);
+    document.documentElement.classList.toggle('dark', next);
+    try {
+      localStorage.setItem('vigilens_theme', next ? 'dark' : 'light');
+    } catch {}
+  };
 
   if (pathname === '/login' || pathname === '/register') {
     return null;
@@ -58,6 +77,16 @@ export function Header() {
             </button>
           </>
         )}
+
+        <button
+          type="button"
+          onClick={toggleTheme}
+          className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-border bg-card hover:bg-accent text-muted-foreground hover:text-foreground text-xs font-semibold shadow-xs transition-all cursor-pointer"
+          title={isDark ? 'Switch to White (Light) Theme' : 'Switch to Dark Theme'}
+        >
+          {isDark ? <Sun className="h-3.5 w-3.5 text-amber-500" /> : <Moon className="h-3.5 w-3.5 text-primary" />}
+          <span className="hidden sm:inline">{isDark ? 'Light' : 'Dark'}</span>
+        </button>
 
         <a
           href="/settings"

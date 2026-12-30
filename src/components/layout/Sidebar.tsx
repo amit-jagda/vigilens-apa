@@ -13,6 +13,7 @@ import {
   ChevronRight,
   ChevronLeft,
   ShieldCheck,
+  FileAudio,
 } from 'lucide-react';
 import { logoutUser } from '@/lib/api/auth';
 import { useApaStore } from '@/stores/apaStore';
@@ -54,6 +55,12 @@ const NAV_ITEMS = [
     icon: Sparkles,
     description: 'Natural Language Intelligence',
     badge: 'AI',
+  },
+  {
+    name: 'Audio Summaries',
+    href: '/audio-summaries',
+    icon: FileAudio,
+    description: 'Daily Speech Transcripts & Summaries',
   },
 ];
 

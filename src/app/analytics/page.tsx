@@ -85,7 +85,7 @@ import {
   deleteAdvancedSession,
   rerunAdvancedSession,
 } from '@/lib/api/advancedpeopleanalytics';
-import { uploadGalleryMedia, listGalleryMedia, getGalleryMediaUrl } from '@/lib/api/gallery';
+import { uploadGalleryMedia, listGalleryMedia, getGalleryMediaUrl, syncLocalFootageFolder } from '@/lib/api/gallery';
 import { getMediaCropUrl } from '@/lib/apiClient';
 import type { GalleryMedia } from '@/types/gallery';
 import type {
@@ -105,6 +105,7 @@ import { useApaStore } from '@/stores/apaStore';
 function VigilensAPAMainContent() {
   const searchParams = useSearchParams();
   const initialSessionId = searchParams.get('sessionId');
+  const initialSeekParam = searchParams.get('t');
 
   // Zustand Store (Persistent & Modular State)
   const {
@@ -187,8 +188,13 @@ function VigilensAPAMainContent() {
 
   const formatSecondsToTime = (seconds: number | null | undefined): string => {
     if (seconds === null || seconds === undefined || isNaN(seconds)) return '';
-    const mins = Math.floor(seconds / 60);
-    const secs = Math.floor(seconds % 60);
+    const total = Math.max(0, Math.floor(seconds));
+    const hrs = Math.floor(total / 3600);
+    const mins = Math.floor((total % 3600) / 60);
+    const secs = total % 60;
+    if (hrs > 0) {
+      return `${hrs.toString().padStart(2, '0')}:${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
+    }
     return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
   };
 
@@ -230,10 +236,27 @@ function VigilensAPAMainContent() {
   const [isLoadingPeople, setIsLoadingPeople] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isAssociating, setIsAssociating] = useState(false);
+  const [isSyncingFolder, setIsSyncingFolder] = useState(false);
   const [playbackCurrentTime, setPlaybackCurrentTime] = useState<number>(0);
   const [selectedPersonIndex, setSelectedPersonIndex] = useState<number>(0);
   const playbackVideoRef = React.useRef<HTMLVideoElement>(null);
   const loadedSessionIdRef = React.useRef<string | null>(null);
+  const pendingSeekSecRef = React.useRef<number | null>(
+    initialSeekParam !== null && !Number.isNaN(Number(initialSeekParam))
+      ? Math.max(0, Number(initialSeekParam))
+      : null,
+  );
+
+  useEffect(() => {
+    if (initialSeekParam !== null && !Number.isNaN(Number(initialSeekParam))) {
+      const sec = Math.max(0, Number(initialSeekParam));
+      pendingSeekSecRef.current = sec;
+      if (playbackVideoRef.current && sessionData?.id && playbackVideoRef.current.readyState >= 1) {
+        handleSeekVideoToTime(sec);
+        pendingSeekSecRef.current = null;
+      }
+    }
+  }, [initialSeekParam, sessionData?.id]);
 
   const handleSeekVideoToTime = (timeSec: number) => {
     if (playbackVideoRef.current) {
@@ -773,9 +796,14 @@ function VigilensAPAMainContent() {
   useEffect(() => {
     if (!activeSessionId || activeStep !== 3) return;
 
-    const interval = setInterval(async () => {
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const poll = async () => {
+      if (cancelled) return;
       try {
-        const res = await getSessionDetails(activeSessionId);
+        const res = await getSessionDetails(activeSessionId, { silent: true, timeout: 15000 });
+        if (cancelled) return;
         if (res?.data) {
           setSessionData(res.data);
           const currentStatus = (res.data.status || '').toUpperCase();
@@ -783,18 +811,26 @@ function VigilensAPAMainContent() {
             toast.success('Video processing completed!');
             setActiveStep(4);
             fetchDetectedPeople(activeSessionId);
-            clearInterval(interval);
+            return;
           } else if (currentStatus === 'FAILED') {
             toast.error(res.data.error_message || 'Video processing failed');
-            clearInterval(interval);
+            return;
           }
         }
       } catch (err) {
         console.error('Polling error:', err);
       }
-    }, 1500);
+      if (!cancelled) {
+        timer = setTimeout(poll, 2000);
+      }
+    };
 
-    return () => clearInterval(interval);
+    timer = setTimeout(poll, 1500);
+
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
   }, [activeSessionId, activeStep]);
 
   const fetchDetectedPeople = async (sessionId: string) => {
@@ -1796,13 +1832,38 @@ function VigilensAPAMainContent() {
 
                       {/* Right Column: Scrollable List of Recent Upload Suggestions */}
                       <div className="md:col-span-5 flex flex-col rounded-xl border border-border bg-accent/20 p-3 min-h-[240px]">
-                        <div className="flex items-center justify-between pb-2 mb-2 border-b border-border/60">
+                        <div className="flex items-center justify-between gap-2 pb-2 mb-2 border-b border-border/60">
                           <span className="text-xs font-bold text-foreground flex items-center gap-1.5">
-                            <Film className="h-3.5 w-3.5 text-primary" /> Select From Recent Footage
+                            <Film className="h-3.5 w-3.5 text-primary" /> Footage
                           </span>
-                          <span className="text-[10px] font-bold text-muted-foreground bg-accent/80 px-2 py-0.5 rounded-full border border-border/60">
-                            {uploadedVideos.length} Available
-                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={isSyncingFolder}
+                              onClick={async () => {
+                                setIsSyncingFolder(true);
+                                try {
+                                  const res = await syncLocalFootageFolder();
+                                  if (res?.data) {
+                                    setUploadedVideos(res.data);
+                                    toast.success(res.message || 'Synced local footage folder');
+                                  }
+                                } catch {
+                                  // handled by apiClient
+                                } finally {
+                                  setIsSyncingFolder(false);
+                                }
+                              }}
+                              title="Scan mounted local footage folder (zero copy)"
+                              className="inline-flex items-center gap-1 rounded-full border border-primary/35 bg-primary/10 px-2 py-0.5 text-[10px] font-bold text-primary hover:bg-primary/20 transition-colors cursor-pointer disabled:opacity-50"
+                            >
+                              <RefreshCw className={`h-2.5 w-2.5 ${isSyncingFolder ? 'animate-spin' : ''}`} />
+                              <span>{isSyncingFolder ? 'Syncing...' : 'Sync Folder'}</span>
+                            </button>
+                            <span className="text-[10px] font-bold text-muted-foreground bg-accent/80 px-2 py-0.5 rounded-full border border-border/60">
+                              {uploadedVideos.length} Available
+                            </span>
+                          </div>
                         </div>
 
                         {uploadedVideos.length > 0 ? (
@@ -1867,6 +1928,7 @@ function VigilensAPAMainContent() {
                       <VideoTimeRangeTrimmer
                         videoRef={previewVideoRef}
                         videoPreviewUrl={videoPreviewUrl}
+                        selectedFile={selectedFile}
                         enableTimeRange={enableTimeRange}
                         setEnableTimeRange={setEnableTimeRange}
                         startTimeSec={startTimeSec}
@@ -2391,6 +2453,13 @@ function VigilensAPAMainContent() {
                     preload="auto"
                     crossOrigin="use-credentials"
                     onTimeUpdate={(e) => setPlaybackCurrentTime((e.target as HTMLVideoElement).currentTime)}
+                    onLoadedMetadata={() => {
+                      if (pendingSeekSecRef.current !== null) {
+                        const sec = pendingSeekSecRef.current;
+                        pendingSeekSecRef.current = null;
+                        handleSeekVideoToTime(sec);
+                      }
+                    }}
                     className="h-full w-full object-contain"
                   />
                 </div>

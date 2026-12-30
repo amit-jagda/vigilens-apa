@@ -18,6 +18,7 @@ import toast from 'react-hot-toast';
 interface VideoTimeRangeTrimmerProps {
   videoRef: React.RefObject<HTMLVideoElement | null>;
   videoPreviewUrl: string;
+  selectedFile?: File | null;
   enableTimeRange: boolean;
   setEnableTimeRange: (val: boolean) => void;
   startTimeSec: number | null;
@@ -28,9 +29,65 @@ interface VideoTimeRangeTrimmerProps {
   parseTimeToSeconds: (val: string) => number | null;
 }
 
+/**
+ * Fast client-side MP4/MOV `mvhd` atom parser using File.slice().
+ * Reads only the head (256 KB) and tail (8 MB) so 1hr-4hr+ / 10GB+ H.265 CCTV files
+ * report their exact duration even when the browser <video> element cannot decode them.
+ */
+async function getMp4DurationFromFile(file: File): Promise<number | null> {
+  const parseMvhdInBuffer = (buf: ArrayBuffer): number | null => {
+    const view = new DataView(buf);
+    const len = view.byteLength;
+    for (let i = 0; i <= len - 32; i++) {
+      // Look for 'mvhd' box type (0x6d 0x76 0x68 0x64)
+      if (
+        view.getUint8(i) === 0x6d &&
+        view.getUint8(i + 1) === 0x76 &&
+        view.getUint8(i + 2) === 0x68 &&
+        view.getUint8(i + 3) === 0x64
+      ) {
+        if (i < 4) continue;
+        const boxSize = view.getUint32(i - 4, false);
+        if (boxSize < 32 || boxSize > 1024) continue;
+        const version = view.getUint8(i + 4);
+        if (version === 0 && i + 24 <= len) {
+          const timescale = view.getUint32(i + 16, false);
+          const duration = view.getUint32(i + 20, false);
+          if (timescale > 0 && duration > 0) return duration / timescale;
+        } else if (version === 1 && i + 36 <= len) {
+          const timescale = view.getUint32(i + 24, false);
+          const hi = view.getUint32(i + 28, false);
+          const lo = view.getUint32(i + 32, false);
+          const duration = hi * 4294967296 + lo;
+          if (timescale > 0 && duration > 0) return duration / timescale;
+        }
+      }
+    }
+    return null;
+  };
+
+  try {
+    const headSize = Math.min(file.size, 256 * 1024);
+    const headBuf = await file.slice(0, headSize).arrayBuffer();
+    const headDur = parseMvhdInBuffer(headBuf);
+    if (headDur && Number.isFinite(headDur) && headDur > 0) return headDur;
+
+    if (file.size > headSize) {
+      const tailSize = Math.min(file.size, 8 * 1024 * 1024);
+      const tailBuf = await file.slice(file.size - tailSize, file.size).arrayBuffer();
+      const tailDur = parseMvhdInBuffer(tailBuf);
+      if (tailDur && Number.isFinite(tailDur) && tailDur > 0) return tailDur;
+    }
+  } catch {
+    // Ignore read errors on unsupported containers
+  }
+  return null;
+}
+
 export function VideoTimeRangeTrimmer({
   videoRef,
   videoPreviewUrl,
+  selectedFile,
   enableTimeRange,
   setEnableTimeRange,
   startTimeSec,
@@ -41,47 +98,84 @@ export function VideoTimeRangeTrimmer({
   parseTimeToSeconds,
 }: VideoTimeRangeTrimmerProps) {
   const trackRef = useRef<HTMLDivElement>(null);
-  const [videoDuration, setVideoDuration] = useState<number>(30);
+  const [videoDuration, setVideoDuration] = useState<number>(0);
   const [currentPlayhead, setCurrentPlayhead] = useState<number>(0);
   const [isDragging, setIsDragging] = useState<'start' | 'end' | 'playhead' | null>(null);
 
-  // Sync duration and playhead from preview video element
+  // Sync duration from browser <video> metadata + fast MP4 mvhd atom fallback for H.265/CCTV clips
   useEffect(() => {
+    let cancelled = false;
     const video = videoRef.current;
-    if (!video) return;
 
-    const handleLoadedMetadata = () => {
-      if (video.duration && !isNaN(video.duration) && video.duration > 0) {
-        setVideoDuration(video.duration);
-        if (endTimeSec === null || endTimeSec > video.duration) {
-          setEndTimeSec(Math.ceil(video.duration));
-        }
+    const applyDuration = (dur: number) => {
+      if (cancelled || !Number.isFinite(dur) || dur <= 0) return;
+      setVideoDuration(dur);
+      if (endTimeSec === null || endTimeSec <= 1 || endTimeSec === 30 || endTimeSec > dur) {
+        setEndTimeSec(Math.ceil(dur));
+      }
+    };
+
+    const syncDuration = () => {
+      if (video && video.duration && Number.isFinite(video.duration) && video.duration > 0) {
+        applyDuration(video.duration);
       }
     };
 
     const handleTimeUpdate = () => {
-      setCurrentPlayhead(video.currentTime || 0);
+      if (video) setCurrentPlayhead(video.currentTime || 0);
     };
 
-    if (video.duration && !isNaN(video.duration) && video.duration > 0) {
-      setVideoDuration(video.duration);
+    setVideoDuration(0);
+    syncDuration();
+
+    if (selectedFile) {
+      getMp4DurationFromFile(selectedFile).then((dur) => {
+        if (dur) applyDuration(dur);
+      });
     }
 
-    video.addEventListener('loadedmetadata', handleLoadedMetadata);
-    video.addEventListener('timeupdate', handleTimeUpdate);
+    if (video) {
+      video.addEventListener('loadedmetadata', syncDuration);
+      video.addEventListener('durationchange', syncDuration);
+      video.addEventListener('canplay', syncDuration);
+      video.addEventListener('timeupdate', handleTimeUpdate);
+    }
 
     return () => {
-      video.removeEventListener('loadedmetadata', handleLoadedMetadata);
-      video.removeEventListener('timeupdate', handleTimeUpdate);
+      cancelled = true;
+      if (video) {
+        video.removeEventListener('loadedmetadata', syncDuration);
+        video.removeEventListener('durationchange', syncDuration);
+        video.removeEventListener('canplay', syncDuration);
+        video.removeEventListener('timeupdate', handleTimeUpdate);
+      }
     };
-  }, [videoRef, videoPreviewUrl]);
+  }, [videoRef, videoPreviewUrl, selectedFile]);
 
   const isAtStart = startTimeSec === null || startTimeSec <= 0.2;
-  const isAtEnd = endTimeSec === null || (videoDuration > 0 && endTimeSec >= Math.floor(videoDuration));
+  const isAtEnd =
+    videoDuration <= 0
+      ? endTimeSec === null
+      : endTimeSec === null || endTimeSec >= Math.floor(videoDuration);
 
-  const effectiveStart = isAtStart ? 0 : Math.max(0, Math.min(startTimeSec, videoDuration));
-  const effectiveEnd = isAtEnd ? videoDuration : Math.max(effectiveStart + 0.5, Math.min(endTimeSec, videoDuration));
-  const subclipDuration = isAtStart && isAtEnd ? Math.round(videoDuration) : Math.max(0, Math.round(effectiveEnd - effectiveStart));
+  const effectiveStart =
+    videoDuration <= 0
+      ? Math.max(0, startTimeSec ?? 0)
+      : isAtStart
+        ? 0
+        : Math.max(0, Math.min(startTimeSec, videoDuration));
+  const effectiveEnd =
+    videoDuration <= 0
+      ? Math.max(effectiveStart, endTimeSec ?? 0)
+      : isAtEnd
+        ? videoDuration
+        : Math.max(effectiveStart + 0.5, Math.min(endTimeSec ?? videoDuration, videoDuration));
+  const subclipDuration =
+    videoDuration <= 0
+      ? Math.max(0, Math.round(effectiveEnd - effectiveStart))
+      : isAtStart && isAtEnd
+        ? Math.round(videoDuration)
+        : Math.max(0, Math.round(effectiveEnd - effectiveStart));
 
   const startPercent = isAtStart ? 0 : (videoDuration > 0 ? (effectiveStart / videoDuration) * 100 : 0);
   const endPercent = isAtEnd ? 100 : (videoDuration > 0 ? (effectiveEnd / videoDuration) * 100 : 100);
@@ -212,12 +306,18 @@ export function VideoTimeRangeTrimmer({
               <span className="text-muted-foreground font-mono text-[11px] flex items-center gap-1">
                 <span>00:00</span>
                 <span className="text-muted-foreground/60">•</span>
-                <span>Total: {formatSecondsToTime(videoDuration)}</span>
+                <span>
+                  Total: {videoDuration > 0 ? formatSecondsToTime(videoDuration) : 'Codec preview unavailable'}
+                </span>
               </span>
 
               {/* Dynamic Live Sub-Clip Duration Pill */}
               <div className="inline-flex items-center gap-1.5 rounded-full bg-amber-500 text-amber-950 px-3 py-0.5 text-xs font-black shadow-md">
-                <span>✂️ Trimmed: {subclipDuration}s ({formatSecondsToTime(subclipDuration)})</span>
+                <span>
+                  {videoDuration <= 0 && subclipDuration === 0
+                    ? '✂️ Full Video (or enter HH:MM:SS)'
+                    : `✂️ Trimmed: ${subclipDuration}s (${formatSecondsToTime(subclipDuration)})`}
+                </span>
               </div>
             </div>
 

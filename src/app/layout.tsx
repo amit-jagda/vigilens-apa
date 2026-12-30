@@ -15,17 +15,18 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" className="dark scroll-smooth">
+    <html lang="en" className="scroll-smooth">
       <body className="min-h-screen bg-background text-foreground antialiased selection:bg-primary selection:text-primary-foreground">
         <Toaster
           position="top-right"
           toastOptions={{
             style: {
-              background: 'oklch(0.18 0.02 250)',
-              color: 'oklch(0.96 0.01 250)',
-              border: '1px solid oklch(0.24 0.02 250)',
+              background: 'var(--card)',
+              color: 'var(--foreground)',
+              border: '1px solid var(--border)',
               fontSize: '13px',
               borderRadius: '10px',
+              boxShadow: '0 4px 16px rgba(15, 23, 42, 0.08)',
             },
           }}
         />
